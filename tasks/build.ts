@@ -1,6 +1,7 @@
-import { exec, read, remove, write } from 'fire-keeper'
+import { read, remove, write } from 'fire-keeper'
 
 import { BUILTIN_SALT } from '../src/constants.js'
+import { execChecked } from './exec-checked.js'
 
 import type { PartialOptions } from '../src/index.js'
 
@@ -64,8 +65,8 @@ export default async () => {
   await generateBuiltins()
 
   // Build
-  await exec('node esbuild.config.js')
-  await exec('tsc --emitDeclarationOnly')
+  await execChecked('node esbuild.config.js')
+  await execChecked('tsc --emitDeclarationOnly')
 
   // Cleanup
   await remove(['./dist/**/*.js', '!./dist/index.js'])

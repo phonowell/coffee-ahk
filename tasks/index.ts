@@ -51,7 +51,7 @@ const loadTasks = async (): Promise<string[]> => {
         .filter(Boolean)
         .join('@'),
     )
-    .filter((source) => !['index', 'alice'].includes(source))
+    .filter((source) => !['index', 'alice', 'exec-checked'].includes(source))
 }
 
 /**
