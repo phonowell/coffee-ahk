@@ -53,6 +53,7 @@ const transAlias = (input: string, wrapper: string): string => {
   const out: string[] = []
   const emit = (ch: string) => {
     if (ch === '"') out.push('""')
+    else if (ch === '`') out.push('``')
     else if (ch === '%') out.push('`%')
     else if (ch.charCodeAt(0) < 0x20) out.push(`" . Chr(${ch.charCodeAt(0)}) . "`)
     else out.push(ch)

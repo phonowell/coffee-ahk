@@ -1,7 +1,6 @@
-import { glob } from 'fire-keeper'
-
 import start from './entry/index.js'
 import { processContent, read, write } from './file/index.js'
+import { findFile } from './file/path.js'
 import log from './logger/index.js'
 import { createTranspileError, ErrorType } from './utils/error.js'
 
@@ -70,48 +69,44 @@ const getErrorLine = (e: unknown): number | null => {
 }
 
 /** Show source context around error line with original file info */
-const showSourceContext = (source: string, lineNum: number, mapping?: FileMapping[]) => {
-  if (!mapping) {
-    // Fallback: no import/include, show merged content
-    const lines = source.split('\n')
-    const startLine = Math.max(0, lineNum - 3)
-    const end = Math.min(lines.length, lineNum + 2)
-    console.log('\n📍 Source context:')
-    for (let i = startLine; i < end; i++) {
-      const marker = i === lineNum - 1 ? '→' : ' '
-      console.log(`  ${marker} ${i + 1} | ${lines[i]}`)
-    }
-    return
-  }
-
-  const errorEntry = mapping[lineNum - 1]
-  if (!errorEntry) return
-
-  const { file, line } = errorEntry
-  const fileEntries = mapping.filter((e) => e.file === file)
+const showSourceContext = (source: string, lineNum: number, origin?: FileMapping) => {
+  const line = origin?.line ?? lineNum
+  const lines = origin?.lines ?? source.split('\n')
   const startLine = Math.max(0, line - 3)
-  const end = Math.min(fileEntries.length, line + 2)
-
-  console.log(`\n📍 ${file}:${line}`)
+  const end = Math.min(lines.length, line + 2)
+  console.log(origin ? `\n📍 ${origin.file}:${line}` : '\n📍 Source context:')
   for (let i = startLine; i < end; i++) {
-    const entry = fileEntries[i]
-    if (!entry) continue
     const marker = i === line - 1 ? '→' : ' '
-    console.log(`  ${marker} ${i + 1} | ${entry.content}`)
+    console.log(`  ${marker} ${i + 1} | ${lines.at(i)}`)
   }
 }
 
 /** Re-throw error with source context if line number available */
-const rethrowWithContext = (e: unknown, source: string, mapping?: FileMapping[]): never => {
+const rethrowWithContext = (
+  e: unknown,
+  source: string,
+  mapping?: FileMappingRef['mapping'],
+): never => {
   const lineNum = getErrorLine(e)
-  if (lineNum) showSourceContext(source, lineNum, mapping)
+  if (lineNum) {
+    const origin = mapping?.at(lineNum - 1)
+    if (origin && e instanceof Error)
+      Object.assign(e, { sourceFile: origin.file, sourceLine: origin.line })
+    if (!mapping || origin) showSourceContext(source, lineNum, origin)
+  }
   throw e
 }
 
-/** Shared pipeline: transpile -> verbose report -> warnings -> line-length processing */
-const compileContent = async (content: string, options: Options) => {
+/** Compile CoffeeScript and report source diagnostics. */
+const compileContent = async (
+  content: string,
+  options: Options,
+  mapping?: FileMappingRef['mapping'],
+) => {
   const startTime = Date.now()
-  const result = await start(content, options)
+  const result = await start(content, options).catch((e: unknown) =>
+    rethrowWithContext(e, content, mapping),
+  )
 
   if (options.verbose) {
     if (options.coffeeAst) console.log(result.raw)
@@ -140,16 +135,7 @@ const transpileAsFile = async (source: string, options: Options): Promise<string
     ? [source]
     : [source, `${source}.coffee`, `${source}/index.coffee`]
 
-  // Precedence is explicit: the first candidate in listSource order wins
-  // (`foo.coffee` beats `foo/index.coffee`), independent of glob ordering.
-  // glob returns absolute paths, so compare by normalized suffix.
-  const matches = (await glob(listSource)).filter((item) => item.endsWith('.coffee'))
-  const source2 = listSource
-    .map((candidate) => {
-      const normalized = candidate.replace(/^\.?\//, '')
-      return matches.find((m) => m === candidate || m.endsWith(`/${normalized}`))
-    })
-    .find((m) => m !== undefined)
+  const source2 = await findFile(listSource.filter((candidate) => candidate.endsWith('.coffee')))
   if (!source2) {
     throw createTranspileError(
       ErrorType.FILE_ERROR,
@@ -164,25 +150,17 @@ const transpileAsFile = async (source: string, options: Options): Promise<string
   const mappingRef: FileMappingRef = {}
   const content = await read(source2, options.salt, mappingRef)
 
-  try {
-    const result = await compileContent(content, options)
-    if (options.save) await write(source2, result, options)
-    return result.content
-  } catch (e) {
-    return rethrowWithContext(e, content, mappingRef.mapping)
-  }
+  const result = await compileContent(content, options, mappingRef.mapping)
+  if (options.save) await write(source2, result, options)
+  return result.content
 }
 
 const transpileAsText = async (content: string, options: Options): Promise<string> => {
   // Deterministic salt: identical output for the same source text
   if (!options.salt) options.salt = hashSalt(content)
 
-  try {
-    const result = await compileContent(content, options)
-    return result.content
-  } catch (e) {
-    return rethrowWithContext(e, content)
-  }
+  const result = await compileContent(content, options)
+  return result.content
 }
 
 export { version } from './version.js'

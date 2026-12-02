@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 
 import start from '../src/entry/index.js'
+import { sourceLines } from '../src/file/include/source-lines.js'
 import { parseExportsFromCoffee } from '../src/file/include/transformer/parse-exports.js'
 
 import { compileFixture } from './helpers.js'
@@ -226,9 +227,9 @@ describe('error scenarios', () => {
   })
 
   test('duplicate export default is rejected', () => {
-    expect(() => parseExportsFromCoffee('export default 1\nexport default 2')).toThrow(
-      /duplicate 'export default'/i,
-    )
+    const file = 'duplicate.coffee'
+    const lines = sourceLines(file, 'export default 1\nexport default 2')
+    expect(() => parseExportsFromCoffee(lines, file)).toThrow(/duplicate 'export default'/i)
   })
 
   test('default import from a module without default export is rejected', async () => {

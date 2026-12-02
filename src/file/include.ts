@@ -1,23 +1,21 @@
-// Main include processing orchestrator
-import { read } from 'fire-keeper'
+import { readFile } from 'node:fs/promises'
 
 import { createTranspileError, ErrorType } from '../utils/error.js'
 
-import { IncludeContext, type FileMapping } from './include/cache.js'
-import {
-  dropDanglingModuleRefs,
-  parseExportsFromCoffee,
-  replaceAnchor,
-  transformAll,
-} from './include/transformer.js'
+import { IncludeContext } from './include/cache.js'
+import { joinLines, sourceLines } from './include/source-lines.js'
+import { replaceAnchor } from './include/transformer/replace-anchor.js'
+import { parseExportsFromCoffee } from './include/transformer/parse-exports.js'
+import { filterImportBindings, transformAll } from './include/transformer/transform.js'
+
+import type { FileMapping } from './include/source-lines.js'
 
 export type { FileMapping }
-export type FileMappingRef = { mapping?: FileMapping[] }
+export type FileMappingRef = { mapping?: (FileMapping | undefined)[] }
 
 const main = async (source: string, salt: string, mappingRef?: FileMappingRef) => {
   const ctx = new IncludeContext(salt)
-
-  const content = await read<string>(source)
+  const content = await readFile(source, 'utf8')
   if (!content) {
     throw createTranspileError(
       ErrorType.FILE_ERROR,
@@ -26,30 +24,14 @@ const main = async (source: string, salt: string, mappingRef?: FileMappingRef) =
     )
   }
 
-  const replaced = await replaceAnchor(source, content, ctx)
+  const entry = await replaceAnchor(source, sourceLines(source, content), ctx)
   await transformAll(ctx)
+  const { codeLines } = parseExportsFromCoffee(entry.lines, source)
+  const ordered = ctx.topoSort().flatMap((meta) => meta.lines ?? [])
+  const lines = filterImportBindings(ctx, [...ordered, ...codeLines])
 
-  // Drop import assignments referencing modules that emit no ℓm binding
-  // (class-only / raw .ahk modules expose their names directly)
-  for (const [, meta] of ctx.cache)
-    if (meta.content) meta.content = dropDanglingModuleRefs(ctx, meta.content)
-  const cleaned = dropDanglingModuleRefs(ctx, replaced)
-
-  // Strip export statements from main file (entry point doesn't need exports)
-  const { codeLines } = parseExportsFromCoffee(cleaned)
-  const result = codeLines.join('\n')
-  const merged = [...ctx.sortModules(), result].join('\n')
-
-  // Append line mapping as special marker
-  const mapping = ctx.getLineMapping()
-  const mainLines = result.split('\n')
-  mainLines.forEach((line, i) => {
-    mapping.push({ file: source, line: i + 1, content: line })
-  })
-
-  if (mappingRef) mappingRef.mapping = mapping
-
-  return merged
+  if (mappingRef) mappingRef.mapping = lines.map(({ origin }) => origin)
+  return joinLines(lines)
 }
 
 export default main

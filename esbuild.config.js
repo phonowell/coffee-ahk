@@ -13,5 +13,5 @@ await esbuild.build({
   define: {
     __VERSION__: JSON.stringify(pkg.version),
   },
-  external: ['coffeescript', 'fire-keeper', 'iconv-lite', 'radash'],
+  external: ['coffeescript', 'fire-keeper', 'iconv-lite', 'js-yaml', 'radash'],
 })

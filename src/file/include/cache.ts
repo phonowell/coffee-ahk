@@ -1,15 +1,15 @@
 // Per-compilation module registry for include processing
 import { createTranspileError, ErrorType } from '../../utils/error.js'
 
+import type { SourceLine } from './source-lines.js'
+
 export type ModuleMeta = {
   id: number
   source: string
-  content: string
-  originalContent: string
+  lines?: SourceLine[]
+  exports?: { kind: 'class' | 'coffee'; names: Set<string> } | { kind: 'ahk' }
   dependencies: string[]
 }
-
-export type FileMapping = { file: string; line: number; content: string }
 
 /**
  * Detect circular dependencies using DFS
@@ -65,7 +65,6 @@ export class IncludeContext {
 
   /**
    * Topologically sort modules by dependencies (Kahn's algorithm).
-   * Single source of ordering for both sortModules() and getLineMapping().
    * Throws descriptive error on circular dependency.
    */
   topoSort(): ModuleMeta[] {
@@ -119,21 +118,5 @@ export class IncludeContext {
     }
 
     return sorted
-  }
-
-  /** Sorted module contents in dependency order. */
-  sortModules(): string[] {
-    return this.topoSort().map((meta) => meta.content)
-  }
-
-  /** Merged line number -> {file, line, content} for error reporting. */
-  getLineMapping(): FileMapping[] {
-    const mapping: FileMapping[] = []
-    for (const meta of this.topoSort()) {
-      meta.content.split('\n').forEach((line, i) => {
-        mapping.push({ file: meta.source, line: i + 1, content: line })
-      })
-    }
-    return mapping
   }
 }

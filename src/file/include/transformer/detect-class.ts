@@ -1,8 +1,11 @@
 /** Class detection and validation logic. */
 
 import { ErrorType, TranspileError } from '../../../utils/error.js'
+import { joinLines } from '../source-lines.js'
+import { codeLineMask } from '../utils.js'
 
 import type { Context } from '../../../types/index.js'
+import type { SourceLine } from '../source-lines.js'
 
 /** Create minimal Context for class/export conflict errors */
 const createFileContext = (): Pick<Context, 'token'> => ({
@@ -10,14 +13,15 @@ const createFileContext = (): Pick<Context, 'token'> => ({
 })
 
 /** Check if code contains class declarations. */
-export const hasClassDeclaration = (code: string): boolean => {
-  // Strip comments and string literals so `class` inside them can't false-positive
-  const stripped = code
-    .replace(/###[\s\S]*?###/g, '')
-    .replace(/'''[\s\S]*?'''|"""[\s\S]*?"""/g, '')
-    .replace(/'[^'\n]*'|"[^"\n]*"/g, '')
-    .replace(/#[^\n]*/g, '')
-  return /^\s*class\s+\w+/m.test(stripped)
+export const getDeclaredClasses = (lines: SourceLine[]): Set<string> => {
+  const mask = codeLineMask(joinLines(lines))
+  const names = new Set<string>()
+  for (const [index, { text }] of lines.entries()) {
+    if (!mask.at(index)) continue
+    const name = /^\s*class\s+([\p{ID_Start}_$][\p{ID_Continue}$]*)/u.exec(text)?.at(1)
+    if (name) names.add(name)
+  }
+  return names
 }
 
 /**

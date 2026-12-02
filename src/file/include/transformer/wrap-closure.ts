@@ -1,48 +1,28 @@
-/** Closure wrapping logic for module exports. */
-
-import { run } from 'fire-keeper'
-
 import { MODULE_PREFIX } from '../../../constants.js'
-import { closureCoffee as wrapClosure } from '../utils.js'
 
-type Meta = { content: string; dependencies: string[]; id: number }
+import type { ParsedExports } from './parse-exports.js'
+import type { SourceLine } from '../source-lines.js'
 
-/** Generate return statement for module exports. */
-export const generateReturnStatement = (exportDefault: string[], exportNamed: string[]): string =>
-  run(() => {
-    // default 和命名导出共存
-    if (exportDefault.length && exportNamed.length) {
-      const namedObj = exportNamed.map((s) => (s.includes(':') ? s : `${s}: ${s}`)).join(', ')
-      return `return { default: ${exportDefault[0]}, ${namedObj} }`
-    }
+const exportReturn = ({ exportDefault, exportNamed }: ParsedExports): SourceLine[] => {
+  if (!exportDefault.length && !exportNamed.length) return []
+  const defaultLines = exportDefault.map((line, index) => ({
+    ...line,
+    text: `  ${index === 0 ? 'default: ' : ''}${line.text}`,
+  }))
+  const namedLines = exportNamed.map((line) => ({
+    ...line,
+    text: `  ${line.text.includes(':') ? line.text : `${line.text}: ${line.text}`}`,
+  }))
+  return [{ text: 'return {' }, ...defaultLines, ...namedLines, { text: '}' }]
+}
 
-    // 只导出 default
-    if (exportDefault.length) return `return { default: ${exportDefault[0]} }`
-
-    if (exportNamed.length) {
-      const namedObj = exportNamed.map((s) => (s.includes(':') ? s : `${s}: ${s}`)).join(', ')
-      return `return { ${namedObj} }`
-    }
-
-    // 没有任何导出
-    return ''
-  })
-
-/** Wrap code in closure and generate module assignment. */
 export const wrapInClosureAndAssign = (
-  codeLines: string[],
-  exportDefault: string[],
-  exportNamed: string[],
-  meta: Meta,
+  parsed: ParsedExports,
+  id: number,
   salt: string,
-): string => {
-  const returnLine = generateReturnStatement(exportDefault, exportNamed)
-  if (returnLine) codeLines.push(returnLine)
-
-  const closureBody = wrapClosure(codeLines.join('\n'))
-
-  // Always bind the module variable — even a side-effect-only or empty module
-  // may be default/named-imported elsewhere (`import m from './empty'` must not
-  // reference an undeclared ℓm_* variable)
-  return `${MODULE_PREFIX}_${salt}_${meta.id} = do ->\n${closureBody}`
+): SourceLine[] => {
+  const body = [...parsed.codeLines, ...exportReturn(parsed)]
+  const header = `${MODULE_PREFIX}_${salt}_${id} =`
+  if (!body.length) return [{ text: `${header} {}` }]
+  return [{ text: `${header} do ->` }, ...body.map((line) => ({ ...line, text: `  ${line.text}` }))]
 }

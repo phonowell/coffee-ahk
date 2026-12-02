@@ -20,6 +20,9 @@ importers:
       iconv-lite:
         specifier: ^0.7.3
         version: 0.7.3
+      js-yaml:
+        specifier: ^5.4.2
+        version: 5.4.2
       radash:
         specifier: ^12.1.1
         version: 12.1.1

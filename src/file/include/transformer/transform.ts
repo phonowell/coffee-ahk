@@ -1,215 +1,108 @@
-import { getExtname, read, run } from 'fire-keeper'
-import iconv from 'iconv-lite'
+import { readFile } from 'node:fs/promises'
+import { extname } from 'node:path'
 
-import { MODULE_PREFIX } from '../../../constants.js'
-import { createTranspileError, ErrorType, TranspileError } from '../../../utils/error.js'
-import { pickImport as resolveImport } from '../source-resolver.js'
+import { load } from 'js-yaml'
 
-import { codeLineMask } from '../utils.js'
+import { createTranspileError, ErrorType } from '../../../utils/error.js'
+import { sourceLines } from '../source-lines.js'
 
 import { serializeDataModule } from './data-module.js'
-import { hasClassDeclaration, validateClassExportConflict } from './detect-class.js'
+import { getDeclaredClasses, validateClassExportConflict } from './detect-class.js'
 import { parseExportsFromCoffee } from './parse-exports.js'
-import { replaceAnchor as replaceMark } from './replace-anchor.js'
+import { replaceAnchor } from './replace-anchor.js'
 import { wrapInClosureAndAssign } from './wrap-closure.js'
 
 import type { IncludeContext, ModuleMeta } from '../cache.js'
-import type { Context } from '../../../types/index.js'
+import type { SourceLine } from '../source-lines.js'
 
-type Cache = IncludeContext['cache']
-type Meta = ModuleMeta
+const handleCoffee = async (meta: ModuleMeta, content: string, ctx: IncludeContext) => {
+  const { source, id } = meta
+  const replaced = await replaceAnchor(source, sourceLines(source, content), ctx)
+  const parsed = parseExportsFromCoffee(replaced.lines, source)
+  const classes = getDeclaredClasses(parsed.codeLines)
+  const names = new Set<string>()
+  for (const { text } of parsed.exportNamed) {
+    const name = text
+      .split(':', 1)
+      .at(0)
+      ?.trim()
+      .replace(/^(['"])(.*)\1$/, '$2')
+    if (name) names.add(name)
+  }
+  if (parsed.exportDefault.length) names.add('default')
+  validateClassExportConflict(source, classes.size > 0, names.size > 0)
 
-/** Create minimal Context for file type errors */
-const createFileTypeContext = (): Pick<Context, 'token'> => ({
-  token: ['', '', { first_line: 0, last_line: 0 }] as Context['token'],
-})
-
-const handleAhk = (file: string, text: string, meta: Meta, cache: Cache, deps: string[]) => {
-  const result = ['```', text, '```'].join('\n')
-  cache.set(file, { ...meta, content: result, dependencies: deps })
-}
-
-const handleCoffee = async (
-  file: string,
-  text: string,
-  meta: Meta,
-  ctx: IncludeContext,
-  deps: string[],
-) => {
-  const replaced = await replaceMark(file, text, ctx)
-  const { exportDefault, exportNamed, codeLines } = parseExportsFromCoffee(replaced, file)
-
-  const codeBody = codeLines.join('\n')
-  const hasClass = hasClassDeclaration(codeBody)
-  const hasExport = exportDefault.length > 0 || exportNamed.length > 0
-
-  validateClassExportConflict(file, hasClass, hasExport)
-
-  // Class-only modules: output class code directly
-  if (hasClass && !hasExport) {
-    ctx.cache.set(file, { ...meta, content: codeBody, dependencies: deps })
+  meta.dependencies = replaced.dependencies
+  if (classes.size) {
+    meta.exports = { kind: 'class', names: classes }
+    meta.lines = parsed.codeLines
     return
   }
-
-  // Modules with exports: wrap in closure
-  const result = wrapInClosureAndAssign(codeLines, exportDefault, exportNamed, meta, ctx.salt)
-  ctx.cache.set(file, { ...meta, content: result, dependencies: deps })
+  if (names.size) meta.exports = { kind: 'coffee', names }
+  meta.lines = wrapInClosureAndAssign(parsed, id, ctx.salt)
 }
 
-const handleDataModule = (
-  file: string,
-  data: unknown,
-  meta: Meta,
-  ctx: IncludeContext,
-  deps: string[],
-) => {
-  const result = serializeDataModule(data, ctx.salt, meta.id)
-  ctx.cache.set(file, { ...meta, content: result, dependencies: deps })
-}
-
-const parseDataModule = (
-  raw: Buffer | string | object,
-  text: string,
-  file: string,
-  ext: string,
-): unknown => {
-  if (!(raw instanceof Buffer) && typeof raw === 'object') return raw
-
+const handleData = (source: string, content: string, ext: string, salt: string, id: number) => {
   try {
-    return JSON.parse(text)
-  } catch {
+    const value: unknown = ext === '.yaml' ? load(content) : JSON.parse(content)
+    return [{ text: serializeDataModule(value ?? null, salt, id) }]
+  } catch (cause) {
     const format = ext === '.yaml' ? 'YAML' : 'JSON'
-    throw createTranspileError(
+    const error = createTranspileError(
       ErrorType.FILE_ERROR,
-      `failed to parse ${format} module '${file}'`,
-      `Ensure the file contains valid ${format} data`,
+      `failed to parse ${format} module '${source}'`,
+      `Ensure the file contains valid ${format} data that can be represented in AutoHotkey`,
     )
+    error.cause = cause
+    throw error
   }
 }
 
-const collectCoffeeDeps = async (file: string, text: string): Promise<string[]> => {
-  const depSet = new Set<string>()
-  const mask = codeLineMask(text)
-  for (const [i, line] of text.split('\n').entries()) {
-    if (!mask[i] || !line.startsWith('import ')) continue
-    const { path: depPath } = await resolveImport(file, line)
-    depSet.add(depPath)
-  }
-  return Array.from(depSet)
-}
-
-const processFile = async (file: string, meta: Meta, ctx: IncludeContext) => {
-  if (meta.content) return
-
-  // 读取文件内容，支持 Buffer、string、object
-  const raw = await read<Buffer | string | object>(file)
-  if (!raw) {
-    // Empty/missing module: keep a defined empty module object so importers
-    // don't reference an undeclared ℓm_* variable
-    ctx.cache.set(file, {
-      ...meta,
-      content: `${MODULE_PREFIX}_${ctx.salt}_${meta.id} = {}`,
-      dependencies: [],
-    })
-    return
-  }
-
-  const text = run(() => {
-    if (raw instanceof Buffer) return iconv.decode(raw, 'utf8', { stripBOM: true })
-    if (typeof raw === 'string') return raw
-    return JSON.stringify(raw)
-  })
-
-  // 获取文件扩展名
-  const ext = getExtname(file)
-
-  // 收集依赖，仅处理 .coffee 文件，去重
-  let deps: string[] = []
-  if (ext === '.coffee') deps = await collectCoffeeDeps(file, text)
-
-  // 处理内容
+const processFile = async (meta: ModuleMeta, ctx: IncludeContext) => {
+  const { source, id } = meta
+  const content = (await readFile(source, 'utf8')).replace(/^\uFEFF/, '')
+  const ext = extname(source)
+  if (ext === '.coffee') return handleCoffee(meta, content, ctx)
   if (ext === '.ahk') {
-    handleAhk(file, text, meta, ctx.cache, deps)
-    return
-  }
-  if (ext === '.coffee') {
-    await handleCoffee(file, text, meta, ctx, deps)
+    meta.exports = { kind: 'ahk' }
+    meta.lines = [{ text: '```' }, ...sourceLines(source, content), { text: '```' }]
     return
   }
   if (ext === '.json' || ext === '.yaml') {
-    const data = parseDataModule(raw, text, file, ext)
-    handleDataModule(file, data, meta, ctx, deps)
+    meta.lines = handleData(source, content, ext, ctx.salt, id)
     return
   }
-  throw new TranspileError(
-    createFileTypeContext(),
+  throw createTranspileError(
     ErrorType.FILE_ERROR,
-    `unsupported file type for transformation: '${file}'`,
+    `unsupported file type for transformation: '${source}'`,
     `Use .coffee, .ahk, .json, or .yaml files`,
   )
 }
 
 export const transformAll = async (ctx: IncludeContext) => {
-  const filesToProcess = [...ctx.cache].filter(([, meta]) => !meta.content)
-  for (const [file, meta] of filesToProcess) await processFile(file, meta, ctx)
-
-  // 递归处理未完成的项
-  if ([...ctx.cache].some(([, meta]) => !meta.content)) await transformAll(ctx)
+  // Map iteration also visits dependencies discovered during transformation.
+  for (const meta of ctx.cache.values()) await processFile(meta, ctx)
 }
 
-/** Collect `class X` names declared by a class-only module (raw coffee body) */
-const declaredClassNames = (content: string): Set<string> => {
-  const names = new Set<string>()
-  for (const m of content.matchAll(/^\s*class\s+([A-Za-z_]\w*)/gm)) {
-    const name = m.at(1)
-    if (name) names.add(name)
-  }
-  return names
-}
+/** Validate explicit exports and drop bindings whose classes or raw AHK are already in scope. */
+export const filterImportBindings = (ctx: IncludeContext, lines: SourceLine[]): SourceLine[] =>
+  lines.filter(({ importBinding, origin }) => {
+    if (!importBinding) return true
+    const { source, member } = importBinding
+    const exports = ctx.cache.get(source)?.exports
+    if (!exports) return true
 
-/**
- * Remove `x = ℓm_salt_id.name` assignments referencing modules that produced
- * no ℓm binding (class-only modules emit raw code; raw .ahk modules embed
- * directly). Their names are already in scope, so the import line is a no-op.
- * A dropped `.default` binding or an unmatched name would dangle silently —
- * reject those instead.
- */
-export const dropDanglingModuleRefs = (ctx: IncludeContext, text: string): string => {
-  const dangling = new Map<string, Meta>()
-  for (const [, meta] of ctx.cache) {
-    const token = `${MODULE_PREFIX}_${ctx.salt}_${meta.id}`
-    if (!meta.content.includes(`${token} =`)) dangling.set(token, meta)
-  }
-  if (!dangling.size) return text
-
-  return text
-    .split('\n')
-    .filter((line) => {
-      const match = /^\s*\w+\s*=\s*(ℓm_\w+)\.(\w+)\s*$/.exec(line)
-      const meta = match?.[1] ? dangling.get(match[1]) : undefined
-      const member = match?.[2]
-      if (!meta || !member) return true
-
-      if (member === 'default') {
-        throw createTranspileError(
-          ErrorType.UNSUPPORTED,
-          `module '${meta.source}' has no default export`,
-          `Import a declared name instead: import { Name } from '${meta.source}'`,
-        )
-      }
-
-      // .ahk embeds raw globals — names can't be verified, keep the no-op drop
-      if (meta.source.endsWith('.coffee') && !declaredClassNames(meta.content).has(member)) {
-        throw createTranspileError(
-          ErrorType.UNSUPPORTED,
-          `module '${meta.source}' has no export named '${member}'`,
-          `Check the class names declared in '${meta.source}'`,
-        )
-      }
-      return false
-    })
-    .join('\n')
-}
-
-// Re-export for backward compatibility
-export { parseExportsFromCoffee } from './parse-exports.js'
+    const valid = exports.kind === 'ahk' ? member !== 'default' : exports.names.has(member)
+    if (!valid) {
+      const missing = member === 'default' ? 'no default export' : `no export named '${member}'`
+      const error = createTranspileError(
+        ErrorType.UNSUPPORTED,
+        `module '${source}' has ${missing}${origin ? ` (imported at ${origin.file}:${origin.line})` : ''}`,
+        `Import a declared export`,
+        origin?.line,
+      )
+      if (origin) Object.assign(error, { sourceFile: origin.file, sourceLine: origin.line })
+      throw error
+    }
+    return exports.kind === 'coffee'
+  })
