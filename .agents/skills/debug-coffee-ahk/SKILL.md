@@ -46,7 +46,8 @@ mark → class → implicit-return → **anonymous** → count → parameter →
 | processors/function/ctx-transform/bind.ts:17 | Bind() 添加 this 参数 | 检测 classMethods 传递 `this` |
 | formatters/property.ts:25 | this.prop 处理 | 检查 lastType 插入 `.` |
 | renderer/index.ts | renderers 映射 + 单次 `toArray()` 快照 | `RenderContext.list` 共享数组（勿再调 toArray） |
-| file/include/cache.ts | `IncludeContext` 每次编译独立实例 | `topoSort()` 是排序唯一来源；`sortModules()`/`getLineMapping()` 共用它保证顺序一致 |
+| file/include/cache.ts | `IncludeContext` 每次编译独立实例 | `topoSort()` 给出合并顺序 |
+| file/include/source-lines.ts | 跟踪 CoffeeScript 原文件位置 | import 展开和 export 封装保留 `origin`，从合并顺序生成映射 |
 
 ## Bug 定位方法论
 
@@ -84,7 +85,7 @@ node -e "import('./dist/index.js').then(m=>m.default('file.coffee', {verbose:tru
 node -e "import('./dist/index.js').then(m=>m.default('file.coffee', {coffeeAst:true}))"
 
 # 编译单文件（仅非测试文件）
-node dist/index.js file.coffee
+node -e "import('./dist/index.js').then(m=>m.default('file.coffee'))"
 ```
 
 **测试文件规则**：

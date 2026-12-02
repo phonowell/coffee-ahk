@@ -20,7 +20,7 @@
 
 ## 发布
 
-- tag 驱动: `pnpm task publish` (净树检查→`pnpm build` 预检→`npm version patch` 自动 commit+tag `v0.0.x`→`git push origin main --tags`)
+- tag 驱动: `pnpm task publish`（检查 `main` 和净树 → `pnpm build` 预检 → `npm version patch` 自动 commit+tag → 原子推送 `main` 和本次 tag）；任一步失败立即退出
 - `.github/workflows/release.yml`: tag `v*` push 或 `workflow_dispatch` → lint/test/build 全绿 → `npm publish --provenance` (已发布版本跳过) → GitHub Release
 - npm 认证 = OIDC trusted publishing (无 token): npmjs 包 Settings → Trusted Publisher = `phonowell/coffee-ahk` + `release.yml`
 - 手动兜底: `npm login && npm publish --access public`
@@ -74,7 +74,7 @@
 - Processors→`createTranspileError` (ctx.token 停留在最后 token,行号必然错误;Item 无位置字段)
 - 文件不存在·循环依赖·闭包冲突汇总→`createTranspileError`
 - 行号解析: `e.line` → `e.location.first_line`(CoffeeScript 原生错) → message 文本兜底 (`src/index.ts` getErrorLine)
-- 行号映射: include 合并建 `{file,line,content}[]` 经 `mappingRef` 参数传出 (`src/index.ts`, `src/file/include/cache.ts`); 展示 `📍 {文件}:{行号}` + 上下2行
+- 行号映射: import 展开、export 提取和闭包封装沿用原文件位置（`src/file/include/source-lines.ts`）；合并时按输出顺序传出映射。编译诊断保留原有 `line`，同时附带 `sourceFile`/`sourceLine`。AHK 行长错误使用渲染后行号
 
 ## 陷阱
 
@@ -93,3 +93,5 @@
 - 错误格式 `✗ {位置}:{类型}` · 代码块零注释 · ≥2条信息用列表
 - 路径缩写(`.`项目根 · `~`主目录) · 禁总结性重复("我已经...")
 - 进度 `{当前}/{总数}` · 提问单刀直入
+
+浏览器自动化工具统一使用全局 skill `~/.agents/skills/browser-workflow/SKILL.md`；项目原有验收禁令与业务入口继续适用。
